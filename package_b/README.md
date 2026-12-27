@@ -1,0 +1,73 @@
+# Package B · ROAD evaluation
+
+Use the [Kaggle notebook](../notebook/Package_B_Kaggle.ipynb) with the authorized private dataset
+`trace-b-inputs`. Keep the notebook and outputs private. Enable Internet and select a T4 pair.
+Run all cells with the default settings for a timing and correctness pilot. A single GPU works as well.
+The public repository contains the experiment code and synthetic tests. Study inputs, private detector
+modules, weights, crops, masks, saved scores and outputs are excluded.
+
+| Stage | Detector–clip cases | Scope |
+|---|---:|---|
+| pilot | 10 | Numerical checks and timings on TRACE, SBI and Xception |
+| E11 | 1,202 | Rank agreement with edit localization on real explanation maps, excluding pilot cases |
+| E12 | 711 | Seeded partial shuffles and cyclic translations, scored against actual mass on the edit |
+| E13 | 487 | Correct, random, averaged and appearance-based alternative pristine references on HiDF |
+
+Each stage is a separate run. The populations overlap. Review the pilot before scheduling production.
+The two-hour default is a target with a five-minute reserve. In-flight cases can finish later.
+Select a single production stage in the first code cell and set its time budget. There is no automatic
+transition between stages.
+
+## Computation
+
+The notebook fetches the tested Git revision anonymously and runs the CPU suite. The controller
+checks the private bundle digest before unpacking, verifies each file and installs the pinned helper
+packages in temporary storage. The Kaggle environment supplies PyTorch, torchvision, OpenCV and NumPy.
+The pilot uses three bundled checkpoints. E11 and E12 also require downloads of pinned DeepfakeBench
+code and six public weights. Each weight must match its recorded SHA-256 before loading.
+
+For each case the worker checks edit coverage, alignment where applicable, both unperturbed scores
+and the validation threshold. ROAD uses nine removal fractions and a shared noise schedule across
+orderings and pristine comparisons. This differs from drawing sequential noise across orderings.
+All paired scores use the same fake-derived order. In the pilot the first mask curves must agree with
+the archived curves and the original deletion and insertion routine. The first case on each worker
+also repeats the deletion-only calculation. A mismatch stops further scheduling.
+
+* E11 uses Grad-CAM, input gradients, integrated gradients and occlusion in the primary comparison.
+  At least three usable, distinct orderings and nonconstant ranks are required. A positive difference
+  in Spearman correlation between paired and ordinary ROAD favours pairing. The reference scores,
+  centre prior and model-specific maps are kept separate. Fresh maps are compared to rounded records.
+* E12 reports two shuffle repeats and four translation directions. The ordinary and paired ROAD
+  comparisons use common valid repeats. Paired blur is a secondary comparison. The saved curves and
+  measured mass permit checks for reversals and ties.
+* E13 compares mask-minus-reference contrasts. Negative correct-minus-average differences favour the
+  true original. Each random mean uses three alternatives. The nearest of five candidates in normalized
+  low-resolution luminance is an appearance proxy. The candidate pools are disjoint across blocks.
+
+For complete production stages, summaries use equal clip weights and 10,000 whole-group bootstrap
+resamples with seed 0. Intervals are marginal and suppressed below 20 usable groups. Linked sources
+are grouped for E11 and E12. E13 uses reference-pool blocks. The pilot has no inferential summary.
+Localization agreement alone cannot establish which evidence caused a detector decision.
+
+## Recovery and checks
+
+Each completed case is saved atomically. A rolling `trace-b-<stage>-resume.zip` in
+`/kaggle/working` is refreshed about every two minutes and on exit. Preserve the latest archive
+privately before a session expires. To resume, attach the last saved notebook output as an additional
+input or attach its resume ZIP as a private dataset. Keep the original bundle attached. Use the same
+stage and notebook revision. The controller validates case identifiers, digests and run metadata,
+rejects conflicts and skips restored cases. A partial stage has no scientific summary.
+Inspect the final checkpoint and error logs before proceeding. A hard runtime shutdown can lose
+unarchived work.
+
+Run the offline tests with Python and NumPy.
+
+```sh
+python -I -B package_b/test_package.py
+```
+
+Check an authorized input bundle without loading models, installing packages or starting CUDA.
+
+```sh
+python -I -B package_b/run.py --input /kaggle/input --stage pilot --preflight
+```
