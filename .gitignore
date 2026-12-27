@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+*.csv
+*.jsonl
+*.npz
+*.pth
+*.pt
+*.zip
+records.json
+private_inputs/
+outputs/
+.ipynb_checkpoints/
+.env
