@@ -4,7 +4,16 @@ This repository contains the new experiments for the TRACE study of deletion tes
 Package A (E16) is a post hoc robustness study of existing ROAD deletion scores.
 It runs on a CPU. No videos, private predictions, model weights or study results are included.
 
-## Quick check
+## Package B on Kaggle
+
+The [Package B notebook](notebook/Package_B_Kaggle.ipynb) fetches a fixed revision of this
+repository and starts with ten diagnostic cases. Use the authorized private input bundle, Internet
+access and a T4 pair. The [run guide](package_b/README.md) covers the separate E11, E12 and E13
+stages, input checks, scientific endpoints and checkpoint recovery.
+
+## Package A on CPU
+
+### Quick check
 
 Use Python with NumPy installed. The reference analyses use NumPy 2.5.1. For an exact comparison of
 bootstrap endpoints, use the same version. The synthetic tests need no study inputs.
