@@ -11,6 +11,7 @@ import traceback
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import direct
 from design import (FRACTIONS, METHODS, REFS, TOL_COVERAGE, TOL_CURVE, TOL_P, TOL_RESIDUAL,
                     atomic, mass, perturbations, require, sha, summarize_case)
 
@@ -87,7 +88,7 @@ def prob(det, clip):
     return float(det.scorer(clip)["deployed"][0])
 
 
-def remove(det, clip, order, seed):
+def remove(det, clip, order, seed, label=""):
     """One independent noise stream per clip, reset identically for every order and counterpart."""
     with torch.no_grad():
         _, t, channels, height, width = clip.shape
@@ -102,11 +103,22 @@ def remove(det, clip, order, seed):
         images = (clip[0]*std+mean).repeat(count, 1, 1, 1)
         rng = torch.Generator(device=clip.device).manual_seed(seed)
         filled, residual = audit.road_impute(images, known.reshape(-1, 1, height, width), noise=.01, gen=rng)
+        diagnostics = {}
+        require(np.isfinite(residual) and residual >= 0, f"Invalid imputation residual {residual}")
+        if residual > TOL_RESIDUAL:
+            print(f"Retrying {label} with direct ROAD after residual {residual}",flush=True)
+            first = float(residual)
+            filled, residuals = direct.retry(torch,images[:t],kept,seed)
+            residual = max(residuals)
+            diagnostics = dict(solver="direct_float64",initial_residual=first,
+                               fraction_residuals=residuals)
+            print(f"Checked {label} direct ROAD residual {residual}",flush=True)
         require(0 <= residual <= TOL_RESIDUAL, f"Imputation residual {residual}")
         clips = ((filled-mean)/std).view(count, t, channels, height, width)
         probabilities = audit.multi_probs(det.scorer, clips, 1)["deployed"].reshape(-1)
         require(probabilities.size == count and np.isfinite(probabilities).all(), "Invalid probability curve")
-        return dict(score=float(probabilities.mean()), curve=probabilities.tolist(), residual=float(residual))
+        return dict(score=float(probabilities.mean()), curve=probabilities.tolist(),
+                    residual=float(residual),**diagnostics)
 
 
 def filled_score(det, clip, order, canvas):
@@ -202,7 +214,9 @@ def evaluate(det, case, base, cache, stage, repeat):
         blur_x, blur_z = audit.fill_canvas(fake,"blur"), audit.fill_canvas(original,"blur")
     for key, order, meta in orders_for(det, case, fake, cov, stage):
         start = time.monotonic()
-        x, z = remove(det, fake, order, seed), remove(det, original, order, seed)
+        label = case["case"]+" "+key
+        x = remove(det, fake, order, seed, label+" fake")
+        z = remove(det, original, order, seed, label+" original")
         row = dict(**meta, road_seconds=time.monotonic()-start, order=order_digest(order), fake=x, original=z,
                    ordinary=x["score"], paired=x["score"]-z["score"])
         if key == "mask" and stage == "pilot":
@@ -221,7 +235,7 @@ def evaluate(det, case, base, cache, stage, repeat):
         if stage == "E13":
             done = {}
             for n in dict.fromkeys(refs.values()):
-                done[n] = remove(det, real_clip(base, n), order, seed)
+                done[n] = remove(det, real_clip(base, n), order, seed, label+" alternative")
             row["alternative_curves"] = {k:done[n] for k,n in refs.items()}
             row["alternatives"] = {k:done[n]["score"] for k,n in refs.items()}
         row["seconds"] = time.monotonic()-start
@@ -247,10 +261,14 @@ def main(job):
     require(torch.cuda.is_available(), "A CUDA device is required")
     require(tuple(audit.ROAD_FRACTIONS)==FRACTIONS, "Unexpected fraction grid")
     stage = job["stage"]
+    import scipy
+    check = direct.smoke_test(torch,audit)
+    print("ROAD fallback self-test passed",check,flush=True)
     info = dict(gpu=torch.cuda.get_device_name(0), device=os.environ["CUDA_VISIBLE_DEVICES"],
                 python=platform.python_version(), numpy=np.__version__, torch=str(torch.__version__),
                 timm=timm.__version__, torchvision=torchvision.__version__, cuda=torch.version.cuda,
-                cv2=cv2.__version__, fractions=FRACTIONS)
+                cv2=cv2.__version__, fractions=FRACTIONS, scipy=scipy.__version__,
+                direct_check=check, revision=job["revision"])
     dest = Path(job["dest"])
     cases = {c["case"]:c for c in json.loads((base/"cases.json").read_bytes())}
     cache.mkdir(exist_ok=True)

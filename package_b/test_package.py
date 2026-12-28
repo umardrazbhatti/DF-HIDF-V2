@@ -13,18 +13,21 @@ import analysis
 import design as d
 import run
 import worker
+import direct
 
 
 def example(stage="E11", key="a"):
     case = dict(case=key, detector="unit", control="test", method="mock", idx=0,
+                dataset="HiDF",prob=.9,p_original=.2,threshold=.5,
                 group="x", block=1, coverage=list(range(49)), maps=dict.fromkeys((*d.METHODS,"center")))
-    row = dict(run=run.run_id(stage,"0"*40),stage=stage,scores={},
+    row = dict(run=run.run_id(stage,"0"*40),stage=stage,scores={},seed=3000,
+               prob=.9,p_original=.2,coverage=case["coverage"],
                **{k:case[k] for k in ("case","detector","control","method","idx","group")})
     def item(i):
         x = .4+.01*i
         z = .1+.02*i
         return dict(mass=i/20,order=str(i),ordinary=x,paired=x-z,blur=x,paired_blur=x-z,restore=x,
-                    fake=dict(score=x,curve=[x]*9),original=dict(score=z,curve=[z]*9))
+                    fake=dict(score=x,curve=[x]*9,residual=0.),original=dict(score=z,curve=[z]*9,residual=0.))
     if stage=="E12":
         for i,(name,m,meta) in enumerate(d.perturbations(case["coverage"],0)):
             v = item(i)
@@ -155,6 +158,91 @@ class Tests(unittest.TestCase):
             (dest/"records/a.json").write_bytes(b"bad")
             with self.assertRaises(ValueError):
                 run.recover(work,new,new,cases,"E11",r["run"])
+
+    def test_direct_system(self):
+        rng = np.random.default_rng(173)
+        for h,w in [(3,4),(7,7),(8,11)]:
+            x = rng.random((6,h,w),dtype=np.float32)
+            x[0] = 0
+            x[1] = .5
+            x[2] *= 1e-13
+            for keep_count in (1, h*w//2, h*w-1):
+                keep = rng.permutation(h*w).reshape(h,w)<keep_count
+                y,err = direct.solve(keep,x,dense=True)
+                self.assertLess(err,1e-10)
+                np.testing.assert_array_equal(x[:,keep],y[:,keep])
+                for i,j in zip(*np.where(~keep)):
+                    total = np.zeros(len(x))
+                    weight = 0
+                    for a in range(max(0,i-1),min(h,i+2)):
+                        for b in range(max(0,j-1),min(w,j+2)):
+                            if (i,j)==(a,b):
+                                continue
+                            scale = 1 if a!=i and b!=j else 2
+                            total += scale*y[:,a,b]
+                            weight += scale
+                    np.testing.assert_allclose(y[:,i,j],total/weight,atol=1e-7)
+        with self.assertRaises(ValueError):
+            direct.solve(np.zeros((3,4),bool),np.zeros((3,3,4)),dense=True)
+
+    def test_sparse_reference(self):
+        try:
+            import scipy
+        except ImportError:
+            self.skipTest("Sparse runner is checked on the Kaggle image")
+        rng = np.random.default_rng(751)
+        keep = rng.random((9,10))<.24
+        x = rng.random((48,9,10),dtype=np.float32)
+        a,err = direct.solve(keep,x)
+        b,_ = direct.solve(keep,x,dense=True)
+        np.testing.assert_allclose(a,b,atol=1e-7)
+        self.assertLess(err,1e-10)
+
+    def test_fallback_threshold(self):
+        c,r = example()
+        value = r["scores"]["mask"]["fake"]
+        value["residual"] = .00016606987628620118
+        with self.assertRaises(ValueError):
+            run.validate(r,c,"E11",r["run"])
+        value.update(initial_residual=value["residual"],solver="direct_float64",residual=1e-13,
+                     fraction_residuals=[1e-13]*9)
+        run.validate(r,c,"E11",r["run"])
+        value["fraction_residuals"][1] = 2e-6
+        with self.assertRaises(ValueError):
+            run.validate(r,c,"E11",r["run"])
+
+    def test_mixed_revision_resume(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            old = run.run_id("E11",run.PREVIOUS_E11)
+            c,r = example()
+            other,q = example(key="b")
+            new = q["run"]
+            cases = [c,other]
+            r["run"] = old
+            source = root/"source"
+            d.atomic(source/"records/a.json",r)
+            original = (source/"records/a.json").read_bytes()
+            backup = root/"backup"
+            backup.mkdir()
+            run.checkpoint(source,backup,cases,"E11",old,{},True,True)
+            nxt = root/"next"
+            (nxt/"records").mkdir(parents=True)
+            seen = run.recover(backup,root,nxt,cases,"E11",new)
+            self.assertEqual(set(seen),{"a"})
+            self.assertEqual((nxt/"records/a.json").read_bytes(),original)
+            d.atomic(nxt/"records/b.json",q)
+            target = root/"target"
+            target.mkdir()
+            self.assertTrue(run.checkpoint(nxt,target,cases,"E11",new,seen,True))
+            third = root/"again"
+            (third/"records").mkdir(parents=True)
+            self.assertEqual(run.recover(target,root,third,cases,"E11",new),seen)
+            self.assertFalse(run.compatible(old,"E12",new))
+            self.assertFalse(run.compatible(run.run_id("E11","1"*40),"E11",new))
+            r["prob"] = .001
+            with self.assertRaises(ValueError):
+                run.validate(r,c,"E11",new)
 
     def test_bad_input(self):
         with self.assertRaises(ValueError):
