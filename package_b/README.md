@@ -18,6 +18,24 @@ The two-hour default is a target with a five-minute reserve. In-flight cases can
 Select a single production stage in the first code cell and set its time budget. There is no automatic
 transition between stages.
 
+## E11 continuation with a reviewed input
+
+Use [Package_B_E11_Reviewed.ipynb](../notebook/Package_B_E11_Reviewed.ipynb) for the reviewed
+cohort. Its engine is pinned to `4edc9960e33f5d9536b3499c1c151d4c47a346b5`. Attach the original
+private bundle and only the latest reviewed E11 archive. Set the minimum saved count to the
+last verified count. The earlier restart notebook is for the preceding input version.
+
+The archive includes a pinned manifest and a replacement crop. The controller validates the
+original bundle, checks the exact earlier record inventory and applies the replacement solely
+to a temporary copy. It rejects earlier records that would depend on the replacement. The GPU
+must reproduce the original prediction and coverage checks on all affected pairs before ROAD
+starts. Pending affected cases run first. The same thresholds, masks, seeds, models and cohort
+apply. Each subsequent checkpoint retains the review files. Keep outputs private.
+
+Set `CHECK_ONLY = True` for a CPU restore test. It verifies the inputs and records without
+running the GPU prediction checks. Run `python -I -B package_b/test_crop_review.py` for
+the synthetic correction and mixed-revision restart tests.
+
 ## Computation
 
 The notebook fetches the tested Git revision anonymously and runs the CPU suite. The controller
@@ -51,12 +69,13 @@ Localization agreement alone cannot establish which evidence caused a detector d
 
 ## Recovery and checks
 
-For E11, use the [live notebook](../notebook/Package_B_E11_Live.ipynb).
+For the reviewed E11 continuation, use the [reviewed notebook](../notebook/Package_B_E11_Reviewed.ipynb).
 Attach both private inputs and set `MIN_RESTORED` to the count saved in the last complete checkpoint
-write. The generic notebook requires at least one record. Each session uses the newest archive as its
+write. The reviewed manifest also enforces the original inventory. Each session uses the newest archive as its
 input. Keep the original archive separately. Use `CHECK_ONLY = True` to check restoration on CPU.
-An explicit compatibility rule accepts E11 records from the two earlier revisions
-`28126672711e95be3ff9900c041639da517d5bcb` and `f52352dc7ad83c45f142cd29dd377db906108bd5`.
+The reviewed launcher recognizes earlier E11 revisions
+`28126672711e95be3ff9900c041639da517d5bcb`, `f52352dc7ad83c45f142cd29dd377db906108bd5`
+and `5a231a6c2b88eb23e4f6681847f70d8a9070e896` subject to the exact record inventory.
 It preserves original run IDs and bytes, requires
 the same payload and cohort, validates scores and residuals and logs counts by revision.
 Other stages retain their own revision checks.

@@ -11,10 +11,12 @@ repository and starts with ten diagnostic cases. Use the authorized private inpu
 access and a T4 pair. The [run guide](package_b/README.md) covers the separate E11, E12 and E13
 stages, input checks, scientific endpoints and checkpoint recovery.
 
-For E11 production, use the [live notebook](notebook/Package_B_E11_Live.ipynb).
-Set the minimum restored count to the last saved count for a continuation. For an intentional
-fresh start only, set it to zero and use a clean workspace. Keep the two input datasets private.
-The notebook streams per-GPU updates, archives each verified case and isolates worker failures.
+For E11 production with the reviewed checkpoint, use the
+[reviewed restart notebook](notebook/Package_B_E11_Reviewed.ipynb).
+Set the minimum restored count to the last saved count. Attach the original bundle and the
+latest private checkpoint containing the crop review. The notebook verifies earlier record
+hashes and checks affected pairs on GPU before scheduling ROAD. Keep both datasets private.
+Earlier notebooks remain available to reproduce their original runs.
 
 ## Package A on CPU
 
