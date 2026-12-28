@@ -11,9 +11,10 @@ repository and starts with ten diagnostic cases. Use the authorized private inpu
 access and a T4 pair. The [run guide](package_b/README.md) covers the separate E11, E12 and E13
 stages, input checks, scientific endpoints and checkpoint recovery.
 
-For E11 production, use the [recovery notebook](notebook/Package_B_E11_Recovery.ipynb).
+For E11 production, use the [live notebook](notebook/Package_B_E11_Live.ipynb).
 Set the minimum restored count to the last saved count for a continuation. For an intentional
 fresh start only, set it to zero and use a clean workspace. Keep the two input datasets private.
+The notebook streams per-GPU updates, archives each verified case and isolates worker failures.
 
 ## Package A on CPU
 

@@ -51,13 +51,14 @@ Localization agreement alone cannot establish which evidence caused a detector d
 
 ## Recovery and checks
 
-For a stopped E11 run, use the [E11 recovery notebook](../notebook/Package_B_E11_Recovery.ipynb).
+For E11, use the [live notebook](../notebook/Package_B_E11_Live.ipynb).
 Attach both private inputs and set `MIN_RESTORED` to the count saved in the last complete checkpoint
 write. The generic notebook requires at least one record. Each session uses the newest archive as its
-input. Keep the original archive separately. Use `PREFLIGHT_ONLY = True` to check restoration on CPU.
-An explicit compatibility rule accepts E11 records from revision
-`28126672711e95be3ff9900c041639da517d5bcb`. It preserves their original run IDs and bytes, requires
-the same payload and cohort, validates scores and residuals and logs the imported case IDs.
+input. Keep the original archive separately. Use `CHECK_ONLY = True` to check restoration on CPU.
+An explicit compatibility rule accepts E11 records from the two earlier revisions
+`28126672711e95be3ff9900c041639da517d5bcb` and `f52352dc7ad83c45f142cd29dd377db906108bd5`.
+It preserves original run IDs and bytes, requires
+the same payload and cohort, validates scores and residuals and logs counts by revision.
 Other stages retain their own revision checks.
 
 The recovery worker tries the original solver first. For a finite residual above the existing
@@ -65,7 +66,25 @@ limit, it retries the affected curve with a double-precision sparse direct solve
 eight-neighbour equations. The residual is checked before float conversion and Gaussian noise.
 The same seed and full noise tensor layout are reused. A startup comparison exercises both solvers
 on a small synthetic example. The record keeps the initial residual, solver and per-fraction
-residuals for each retry. Any failed check stops the worker. Preserve these diagnostics for reporting.
+residuals for each retry. Preserve these diagnostics for reporting.
+
+### E11 live operation
+
+Choose **Run All** after enabling Internet and a T4 pair. The display includes the session time
+left, a stage estimate at the current pace, device activity and the last archive write. In background
+execution, read the timestamped log. Every completed case is validated and committed to the rolling
+ZIP before that GPU receives a new assignment. Keep the ZIP and `e11-progress.log` private.
+The archive includes `incidents.json` and `e11-events.jsonl` for offline diagnosis.
+
+The live controller retries a failed case once per session with a separate worker process.
+It restarts stalled workers after 15 minutes without a progress event. Consecutive failures on
+a device pause it after three failed assignments or two consecutive startup failures.
+The remaining GPU can continue processing the queue. Persistent failures stay pending for review.
+The controller blocks the scientific summary until every case passes. Shared input, storage and
+integrity errors can still stop the run. The ten-minute reserve is a scheduling margin.
+A hard shutdown can interrupt the active cases. Download the last checkpoint before ending the runtime.
+
+### Original pilot and other stages
 
 Each completed case is saved atomically. A rolling `trace-b-<stage>-resume.zip` in
 `/kaggle/working` is refreshed about every two minutes and on exit. Preserve the latest archive
