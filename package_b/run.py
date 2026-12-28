@@ -24,6 +24,7 @@ BIN = "trace_b_v1.bin"
 SRC = Path(__file__).resolve().parent
 PREVIOUS_E11 = "28126672711e95be3ff9900c041639da517d5bcb"
 RECOVERY_E11 = "f52352dc7ad83c45f142cd29dd377db906108bd5"
+LIVE_E11 = "5a231a6c2b88eb23e4f6681847f70d8a9070e896"
 
 
 def locate(root, scratch):
@@ -78,12 +79,15 @@ def run_id(stage, revision):
 
 def compatible(source,stage,run):
     return source==run or (stage=="E11" and source in
-                           {run_id(stage,r) for r in (PREVIOUS_E11,RECOVERY_E11)})
+                           {run_id(stage,r) for r in (PREVIOUS_E11,RECOVERY_E11,LIVE_E11)})
 
 
 def validate(row,c,stage,run):
     require(row["case"]==c["case"] and compatible(row["run"],stage,run) and row["stage"]==stage,
             "Incompatible checkpoint record")
+    if "reviewed_crop" in c:
+        require(row["run"]==run and row.get("crop_sha256")==c["reviewed_crop"],
+                "Record lacks verified replacement crop")
     require(all(row[k]==c[k] for k in ("detector","control","idx","method","group")), "Case mismatch")
     s = row["scores"]
     if stage=="E12":

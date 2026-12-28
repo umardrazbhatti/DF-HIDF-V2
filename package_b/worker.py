@@ -207,12 +207,19 @@ def orders_for(det, case, fake, coverage, stage):
         yield key, order, info
 
 
-def evaluate(det, case, base, cache, stage, repeat):
+def checked_pair(det, case, base, cache):
     event("phase",step="load and check clip pair")
     fake, original, cov, seed, coverage_error = get_pair(case, base, cache)
     px, pz = prob(det, fake), prob(det, original)
     err = max(abs(px-case["prob"]), abs(pz-case["p_original"]))
-    require(err <= TOL_P and px >= case["threshold"], f"Prediction mismatch {err} or detection changed")
+    require(err <= TOL_P and px >= case["threshold"],
+            f"Prediction mismatch {err} or detection changed. Fake {px} vs {case['prob']}, "
+            f"original {pz} vs {case['p_original']}")
+    return fake, original, cov, seed, coverage_error, px, pz, err
+
+
+def evaluate(det, case, base, cache, stage, repeat):
+    fake, original, cov, seed, coverage_error, px, pz, err = checked_pair(det, case, base, cache)
     result = dict(case=case["case"], idx=case["idx"], seed=seed, coverage=cov.tolist(),
                   max_coverage_error=coverage_error, prob=px, p_original=pz, prediction_delta=err,
                   scores={}, check={})
@@ -296,6 +303,8 @@ def main(job):
     cache.mkdir(exist_ok=True)
     model = None
     event("ready",device=info["gpu"],test=check)
+    probe = job.get("probe",False)
+    checks = {}
     queue = (line.strip() for line in sys.stdin) if _live else job["keys"]
     for key in queue:
         if not key or (not _live and time.time() >= job["deadline"]) or (dest/"STOP").exists():
@@ -313,8 +322,24 @@ def main(job):
                 model = c["detector"]
                 det, weight = load_detector(model, base, cache)
             setup = time.monotonic()-start
+            spec = job.get("review")
+            reviewed = spec and key in spec["cases"]
+            if reviewed:
+                require(sha(base/spec["asset"])==spec["replacement"], "Crop changed before scoring")
+            if probe:
+                require(reviewed, "Unexpected probe case")
+                with torch.no_grad():
+                    _, _, _, _, cov, px, pz, err = checked_pair(det,c,base,cache)
+                checks[key] = dict(fake=px,original=pz,prediction_delta=err,
+                                   coverage_delta=cov,weight=weight,crop_sha256=spec["replacement"])
+                print(f"GPU input check {key} passed | prediction {err:.4g} | coverage {cov:.4g}",flush=True)
+                continue
             torch.cuda.reset_peak_memory_stats()
             row = evaluate(det, c, base, cache, stage, key in job["repeat"])
+            if spec:
+                row["crop_review"] = job["crop_review"]
+                if reviewed:
+                    row["crop_sha256"] = spec["replacement"]
             torch.cuda.synchronize()
             row.update(stage=stage, run=job["run"], detector=model, control=c["control"],
                        method=c["method"], group=c["group"], environment=info, weight=weight,
@@ -336,6 +361,10 @@ def main(job):
                 atomic(dest/("error_"+key+".json"), dict(case=key, error=traceback.format_exc()))
                 (dest/"STOP").touch()
             raise
+
+    if probe:
+        require(set(checks)==set(job["review"]["cases"]), "Incomplete GPU input check")
+        atomic(dest/"gpu-check.json",dict(environment=info,checks=checks,review=job["crop_review"]))
 
 
 if __name__=="__main__":

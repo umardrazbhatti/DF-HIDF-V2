@@ -18,6 +18,7 @@ import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import run
+import crop_review
 from design import POLICY, atomic, require, selected, sha
 
 ARCHIVE = "trace-b-e11-resume.zip"
@@ -112,6 +113,8 @@ class Controller:
         self.script = script or run.SRC/"worker.py"
         self.lookup = {c["case"]:c for c in cases}
         self.todo = deque(k for k in self.lookup if k not in seen)
+        if job.get("review"):
+            self.todo = deque(crop_review.prioritize(self.todo,job["review"]["cases"]))
         self.devices = [Worker(str(device)) for device in devices]
         self.restored = len(seen)
         self.started = start
@@ -172,6 +175,8 @@ class Controller:
                      expected=len(self.cases),completed=len(self.seen),complete=complete,
                      failed=mode=="STOPPED" or bool(self.blocked),status=mode,
                      unresolved=sorted(self.blocked),saved_utc=clock())
+        if self.job.get("review"):
+            state["crop_review"] = crop_review.REVIEW
         atomic(self.folder/"checkpoint.json",state)
         atomic(self.folder/"incidents.json",self.errors)
         if complete:
@@ -180,7 +185,13 @@ class Controller:
         tmp = self.folder/"rolling.part"
         # The old ZIP stays usable until its replacement has been written and checked.
         with zipfile.ZipFile(tmp,"w",zipfile.ZIP_DEFLATED,compresslevel=1) as archive:
-            for name in ("run.json","checkpoint.json","incidents.json",DETAILED,"summary.json"):
+            if self.job.get("review"):
+                for name,expected in ((crop_review.MANIFEST,crop_review.REVIEW),
+                                      (crop_review.CROP,self.job["review"]["replacement"])):
+                    raw = (self.folder/name).read_bytes()
+                    require(crop_review.digest(raw)==expected,"Changed review file")
+                    archive.writestr(name,raw,compress_type=zipfile.ZIP_STORED)
+            for name in ("run.json","checkpoint.json","incidents.json",DETAILED,"summary.json","gpu-check.json"):
                 p = self.folder/name
                 if p.is_file():
                     archive.write(p,name)
@@ -204,6 +215,8 @@ class Controller:
         path = self.folder/"records"/(key+".json")
         row = json.loads(path.read_bytes())
         require(row["run"]==self.job["run"], "Unexpected current worker revision")
+        if self.job.get("review"):
+            require(row.get("crop_review")==crop_review.REVIEW, "Worker omitted crop review provenance")
         run.validate(row,self.lookup[key],"E11",self.job["run"])
         self.seen[key] = sha(path)
         self.saved_by_model[self.lookup[key]["detector"]] += 1
@@ -329,7 +342,7 @@ def restored(root,work,dest,cases,revision,minimum):
     seen = run.recover(root,work,dest,cases,"E11",key)
     require(len(seen)>=minimum, f"Only {len(seen)} valid cases restored, expected at least {minimum}. "
             "Attach the latest private E11 archive. No GPU scoring was started.")
-    sources = {run.run_id("E11",rev):rev for rev in (run.PREVIOUS_E11,run.RECOVERY_E11,revision)}
+    sources = {run.run_id("E11",rev):rev for rev in (run.PREVIOUS_E11,run.RECOVERY_E11,run.LIVE_E11,revision)}
     counts = Counter()
     for name in seen:
         row = json.loads((dest/"records"/(name+".json")).read_bytes())
@@ -340,6 +353,22 @@ def restored(root,work,dest,cases,revision,minimum):
     return key,seen,counts
 
 
+def probe_crop(job, scratch, device):
+    """Require all affected input pairs to reproduce before the long queue starts."""
+    config = scratch/"check-pairs.json"
+    keys = job["review"]["cases"]
+    atomic(config,dict(job,cache=str(scratch/"probe"),keys=keys,probe=True,repeat=[]))
+    env = dict(os.environ,CUDA_VISIBLE_DEVICES=str(device),OMP_NUM_THREADS="1",
+               OPENBLAS_NUM_THREADS="1",MKL_NUM_THREADS="1",TRACE_ROAD_MAX_ITER="6000")
+    print_line(f"Checking {len(keys)} corrected pairs on GPU {device} before ROAD")
+    subprocess.run([sys.executable,"-I","-B","-u",str(run.SRC/"worker.py"),str(config)],
+                   env=env,timeout=600,check=True)
+    report = json.loads((Path(job["dest"])/"gpu-check.json").read_bytes())
+    require(report["review"]==crop_review.REVIEW and set(report["checks"])==set(keys),
+            "Missing GPU checks")
+    print_line(f"GPU checks passed for all {len(keys)} corrected pairs")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--input",type=Path,default=Path("/kaggle/input"))
@@ -348,6 +377,7 @@ def main():
     parser.add_argument("--hours",type=float,default=10)
     parser.add_argument("--min-restored",type=int,required=True)
     parser.add_argument("--preflight",action="store_true")
+    parser.add_argument("--reviewed-crop",action="store_true")
     args = parser.parse_args()
     start = time.time()
     root,work = args.input.resolve(),args.work.resolve()
@@ -365,17 +395,26 @@ def main():
     cases = selected(run.prepare(payload,None if args.preflight else base),"E11")
     folder = Path(tempfile.mkdtemp(prefix="trace_b_E11_",dir=scratch if args.preflight else work))
     (folder/"records").mkdir()
+    review = None
+    if args.reviewed_crop:
+        review = crop_review.prepare(root,work,payload,None if args.preflight else base,cases,folder)
+        print_line("Verified the reviewed crop and affected case list")
     print_line("Checking saved case IDs, digests, eligibility, scores and residuals")
     key,seen,counts = restored(root,work,folder,cases,args.revision,args.min_restored)
+    if review:
+        crop_review.verify_previous(review,seen,folder,key)
+        print_line("All earlier records match the reviewed checkpoint")
     if args.preflight:
         print_line("CPU checks passed. No scoring requested.")
         return
     deadline = start+args.hours*3600-RESERVE
     job = dict(stage="E11",run=key,revision=args.revision,base=str(base),dest=str(folder),
                deadline=deadline,packages=str(scratch/"packages"))
+    if review:
+        job.update(review=review,crop_review=crop_review.REVIEW)
     atomic(folder/"run.json",dict(run=key,revision=args.revision,stage="E11",input_sha=run.INPUT,
                                   policy=POLICY,started=start,deadline=deadline,restored=len(seen),
-                                  source_revisions=counts))
+                                  source_revisions=counts,crop_review=job.get("crop_review")))
     ctl = Controller(cases,seen,scratch,work,folder,job,[],start)
     try:
         if ctl.todo:
@@ -393,6 +432,9 @@ def main():
                 print_line(f"GPU {gpu} | {torch.cuda.get_device_name(i)} | {total/2**30:.1f} GiB total")
             print_line("Preparing temporary dependencies")
             run.setup(job["packages"])
+            if review:
+                probe_crop(job,scratch,ids[0])
+                ctl.save("SETUP")
             print_line("Starting GPU checks and the E11 queue")
             ctl.schedule()
         mode = "COMPLETE" if len(seen)==len(cases) else ("REVIEW" if ctl.blocked else "PARTIAL")
