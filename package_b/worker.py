@@ -16,6 +16,14 @@ from design import (FRACTIONS, METHODS, REFS, TOL_COVERAGE, TOL_CURVE, TOL_P, TO
                     atomic, mass, perturbations, require, sha, summarize_case)
 
 
+_live = False
+
+
+def event(kind, **data):
+    if _live:
+        print("@E11 " + json.dumps(dict(kind=kind,**data),allow_nan=False),flush=True)
+
+
 def load_detector(name, base, cache):
     from tracedf import audit
     from tracedf.baselines import load_sbi, load_baseline
@@ -106,13 +114,17 @@ def remove(det, clip, order, seed, label=""):
         diagnostics = {}
         require(np.isfinite(residual) and residual >= 0, f"Invalid imputation residual {residual}")
         if residual > TOL_RESIDUAL:
-            print(f"Retrying {label} with direct ROAD after residual {residual}",flush=True)
+            event("fallback",label=label,residual=float(residual))
+            if not _live:
+                print(f"Retrying {label} with direct ROAD after residual {residual}",flush=True)
             first = float(residual)
             filled, residuals = direct.retry(torch,images[:t],kept,seed)
             residual = max(residuals)
             diagnostics = dict(solver="direct_float64",initial_residual=first,
                                fraction_residuals=residuals)
-            print(f"Checked {label} direct ROAD residual {residual}",flush=True)
+            event("resolved",label=label,residual=float(residual))
+            if not _live:
+                print(f"Checked {label} direct ROAD residual {residual}",flush=True)
         require(0 <= residual <= TOL_RESIDUAL, f"Imputation residual {residual}")
         clips = ((filled-mean)/std).view(count, t, channels, height, width)
         probabilities = audit.multi_probs(det.scorer, clips, 1)["deployed"].reshape(-1)
@@ -196,6 +208,7 @@ def orders_for(det, case, fake, coverage, stage):
 
 
 def evaluate(det, case, base, cache, stage, repeat):
+    event("phase",step="load and check clip pair")
     fake, original, cov, seed, coverage_error = get_pair(case, base, cache)
     px, pz = prob(det, fake), prob(det, original)
     err = max(abs(px-case["prob"]), abs(pz-case["p_original"]))
@@ -212,10 +225,14 @@ def evaluate(det, case, base, cache, stage, repeat):
         result["reference_ids"] = refs
     if stage in ("E11", "pilot", "E12"):
         blur_x, blur_z = audit.fill_canvas(fake,"blur"), audit.fill_canvas(original,"blur")
-    for key, order, meta in orders_for(det, case, fake, cov, stage):
+    event("phase",step="compute explanation maps")
+    for index,(key,order,meta) in enumerate(orders_for(det,case,fake,cov,stage),1):
         start = time.monotonic()
         label = case["case"]+" "+key
+        progress = dict(order=key,index=index,total=len(case["maps"])+4)
+        event("phase",step="fake ROAD",**progress)
         x = remove(det, fake, order, seed, label+" fake")
+        event("phase",step="original ROAD",**progress)
         z = remove(det, original, order, seed, label+" original")
         row = dict(**meta, road_seconds=time.monotonic()-start, order=order_digest(order), fake=x, original=z,
                    ordinary=x["score"], paired=x["score"]-z["score"])
@@ -225,6 +242,7 @@ def evaluate(det, case, base, cache, stage, repeat):
                 result["check"][which] = check
                 require(check["historical_delta"] <= TOL_P, f"{which} mask curve differs from saved run")
         if stage=="E12" or (stage in ("E11", "pilot") and key not in ("mask", *REFS)):
+            event("phase",step="blur and restoration",**progress)
             bx = filled_score(det, fake, order, blur_x)
             bz = filled_score(det, original, order, blur_z)
             row.update(blur=bx["score"], paired_blur=bx["score"]-bz["score"],
@@ -245,7 +263,9 @@ def evaluate(det, case, base, cache, stage, repeat):
 
 
 def main(job):
-    global torch, audit
+    global torch, audit, _live
+    _live = job.get("live",False)
+    event("phase",step="import dependencies")
     base, cache = Path(job["base"]), Path(job["cache"])
     sys.path.insert(0, str(base/"engine"))
     sys.path.insert(0, job["packages"])
@@ -262,8 +282,10 @@ def main(job):
     require(tuple(audit.ROAD_FRACTIONS)==FRACTIONS, "Unexpected fraction grid")
     stage = job["stage"]
     import scipy
+    event("phase",step="check ROAD and noise replay")
     check = direct.smoke_test(torch,audit)
-    print("ROAD fallback self-test passed",check,flush=True)
+    if not _live:
+        print("ROAD fallback self-test passed",check,flush=True)
     info = dict(gpu=torch.cuda.get_device_name(0), device=os.environ["CUDA_VISIBLE_DEVICES"],
                 python=platform.python_version(), numpy=np.__version__, torch=str(torch.__version__),
                 timm=timm.__version__, torchvision=torchvision.__version__, cuda=torch.version.cuda,
@@ -273,13 +295,16 @@ def main(job):
     cases = {c["case"]:c for c in json.loads((base/"cases.json").read_bytes())}
     cache.mkdir(exist_ok=True)
     model = None
-    for key in job["keys"]:
-        if time.time() >= job["deadline"] or (dest/"STOP").exists():
+    event("ready",device=info["gpu"],test=check)
+    queue = (line.strip() for line in sys.stdin) if _live else job["keys"]
+    for key in queue:
+        if not key or (not _live and time.time() >= job["deadline"]) or (dest/"STOP").exists():
             break
         c = cases[key]
         start = time.monotonic()
         try:
             if c["detector"] != model:
+                event("phase",step="load detector "+c["detector"])
                 if model is not None:
                     del det
                     import gc
@@ -295,11 +320,21 @@ def main(job):
                        method=c["method"], group=c["group"], environment=info, weight=weight,
                        operator_setup=setup, seconds=time.monotonic()-start,
                        peak_bytes=torch.cuda.max_memory_allocated())
+            if _live:
+                event("phase",step="validate record")
+                from run import validate
+                validate(row,c,stage,job["run"])
             atomic(dest/"records"/(key+".json"), row)
-            print(f"GPU {info['device']} {key} OK {row['seconds']:.1f}s", flush=True)
+            if _live:
+                event("done",case=key,seconds=row["seconds"],peak=row["peak_bytes"])
+            else:
+                print(f"GPU {info['device']} {key} OK {row['seconds']:.1f}s", flush=True)
         except Exception:
-            atomic(dest/("error_"+key+".json"), dict(case=key, error=traceback.format_exc()))
-            (dest/"STOP").touch()
+            if _live:
+                event("error",case=key,error=traceback.format_exc())
+            else:
+                atomic(dest/("error_"+key+".json"), dict(case=key, error=traceback.format_exc()))
+                (dest/"STOP").touch()
             raise
 
 

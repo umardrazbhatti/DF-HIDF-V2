@@ -23,6 +23,7 @@ COUNTS = dict(pilot=10, E11=1202, E12=711, E13=487)
 BIN = "trace_b_v1.bin"
 SRC = Path(__file__).resolve().parent
 PREVIOUS_E11 = "28126672711e95be3ff9900c041639da517d5bcb"
+RECOVERY_E11 = "f52352dc7ad83c45f142cd29dd377db906108bd5"
 
 
 def locate(root, scratch):
@@ -76,7 +77,8 @@ def run_id(stage, revision):
 
 
 def compatible(source,stage,run):
-    return source==run or (stage=="E11" and source==run_id("E11",PREVIOUS_E11))
+    return source==run or (stage=="E11" and source in
+                           {run_id(stage,r) for r in (PREVIOUS_E11,RECOVERY_E11)})
 
 
 def validate(row,c,stage,run):
@@ -148,7 +150,12 @@ def recover(root,work,dest,cases,stage,run):
             accept(key,reader("records/"+key+".json"),digest)
 
     filename = f"trace-b-{stage.lower()}-resume.zip"
-    for zpath in sorted(root.rglob(filename)):
+    archives = set(root.rglob(filename))
+    if stage=="E11":
+        archives.update(root.rglob("trace-b-e11-resume*.zip"))
+        if (work/filename).is_file():
+            archives.add(work/filename)
+    for zpath in sorted(archives):
         with zipfile.ZipFile(zpath) as z:
             restore(z.read("checkpoint.json"),z.read)
     for p in sorted(root.rglob("checkpoint.json")):
