@@ -18,6 +18,13 @@ latest private checkpoint containing the crop review. The notebook verifies earl
 hashes and checks affected pairs on GPU before scheduling ROAD. Keep both datasets private.
 Earlier notebooks remain available to reproduce their original runs.
 
+## E12 and E13 on Colab
+
+The [Colab guide](colab_b/README.md) covers the independent
+[E12](notebook/Package_B_E12_Colab.ipynb) and [E13](notebook/Package_B_E13_Colab.ipynb)
+evaluation notebooks. Each starts with its own pilot and resumes from its own private Drive
+folder. Only the private evaluation input is shared between the two stages.
+
 ## Package A on CPU
 
 ### Quick check
