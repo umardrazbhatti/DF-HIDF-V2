@@ -51,7 +51,8 @@ def solve(known, images, *, dense=False):
         from scipy.sparse import csc_matrix
         from scipy.sparse.linalg import splu
         matrix = csc_matrix((a,(i,j)), shape=(n,n))
-        solution = splu(matrix,permc_spec="MMD_AT_PLUS_A").solve(rhs)
+        factor = splu(matrix,permc_spec="COLAMD")
+        solution = np.column_stack([factor.solve(column) for column in rhs.T])
     # Verify the equations in float64 before casting or adding the original noise.
     norm = np.linalg.norm(rhs,axis=0)
     err = np.linalg.norm(rhs-matrix@solution,axis=0)/np.maximum(norm,12e-12)
