@@ -51,6 +51,22 @@ Localization agreement alone cannot establish which evidence caused a detector d
 
 ## Recovery and checks
 
+For a stopped E11 run, use the [E11 recovery notebook](../notebook/Package_B_E11_Recovery.ipynb).
+Attach both private inputs and set `MIN_RESTORED` to the count saved in the last complete checkpoint
+write. The generic notebook requires at least one record. Each session uses the newest archive as its
+input. Keep the original archive separately. Use `PREFLIGHT_ONLY = True` to check restoration on CPU.
+An explicit compatibility rule accepts E11 records from revision
+`28126672711e95be3ff9900c041639da517d5bcb`. It preserves their original run IDs and bytes, requires
+the same payload and cohort, validates scores and residuals and logs the imported case IDs.
+Other stages retain their own revision checks.
+
+The recovery worker tries the original solver first. For a finite residual above the existing
+limit, it retries the affected curve with a double-precision sparse direct solve of the same weighted
+eight-neighbour equations. The residual is checked before float conversion and Gaussian noise.
+The same seed and full noise tensor layout are reused. A startup comparison exercises both solvers
+on a small synthetic example. The record keeps the initial residual, solver and per-fraction
+residuals for each retry. Any failed check stops the worker. Preserve these diagnostics for reporting.
+
 Each completed case is saved atomically. A rolling `trace-b-<stage>-resume.zip` in
 `/kaggle/working` is refreshed about every two minutes and on exit. Preserve the latest archive
 privately before a session expires. To resume, attach the last saved notebook output as an additional
