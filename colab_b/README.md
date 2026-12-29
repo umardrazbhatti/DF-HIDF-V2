@@ -29,8 +29,24 @@ outside Git. Use the inputs only where the data agreements allow private researc
 4. Once the pilot has been reviewed, change `MODE` to `"production"` and run all cells. The tested
    cases are part of the fixed stage cohort. The same validated records are reused without changing
    any scores. If the code or input fingerprint changes, keep the previous results separate.
-5. Confirm files are visible in Drive and disconnect when finished. Use a single active writer per
-   stage. Use E12 and E13 concurrently only if resources permit. Respect [Colab resource limits](https://research.google.com/colaboratory/faq.html).
+5. Use one dedicated Colab runtime at a time. Complete E12 first. E13 reads the E12 status,
+   snapshot and summary to confirm completion before it scores any cases. It never writes to E12.
+   Respect [Colab resource limits](https://research.google.com/colaboratory/faq.html).
+
+## Automatic runtime release
+
+Use **Run all**. The final cell starts the worker and manages shutdown. The default
+`AUTO_RELEASE = True` applies to checks, pilots, production sessions and verified partial
+snapshots. A handled worker failure with a verified STOPPED snapshot also releases the VM.
+The launcher checks the saved artifacts, closes the session log, calls
+[`drive.flush_and_unmount`](https://github.com/googlecolab/colabtools/blob/main/google/colab/drive.py)
+and requests [`runtime.unassign`](https://github.com/googlecolab/colabtools/blob/main/google/colab/runtime.py)
+for this runtime only. Local VM files are temporary. Keep the entire stage folder in Drive.
+
+If checkpoint verification fails, the mount disappears, or the flush fails, the launcher
+keeps the runtime available for recovery. A forced interruption, service outage or failed
+release request can also leave the VM active. Check **Manage sessions** in those cases.
+Secure the files before disconnecting manually. A new session resumes from verified records.
 
 ## Recovery and logs
 
@@ -57,7 +73,9 @@ threshold, delete a record or change a case to force completion.
 
 ## Offline checks
 
-Run `python -I -B colab_b/test_colab.py` and `python -I -B package_b/test_package.py` from the
+Run `python -I -B colab_b/test_launchers.py`, `python -I -B colab_b/test_colab.py` and
+`python -I -B package_b/test_package.py` from the
 repository root. These use synthetic data to check stage separation, validation, interruption,
-restart, duplicate rejection, corruption handling and summary gating. Live GPU pilots remain
-necessary for the chosen Colab environment.
+restart, duplicate rejection, corruption handling, summary gating and the order of shutdown
+operations. Colab services are simulated in the offline tests. Verify actual GPU memory,
+synchronization and runtime release in the live pilots.
