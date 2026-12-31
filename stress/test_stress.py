@@ -40,6 +40,56 @@ class Tests(unittest.TestCase):
             pl['cases'][0]['target']='1'
             with self.assertRaises(ValueError):r.build(pl,'A')
 
+    def test_merged_assignments_and_pilots(self):
+        for stage,n in [('E17',100),('E18',200)]:
+            cases=[dict(idx=2*i+7,target=str(i)) for i in range(n)]
+            if stage=='E17':
+                for i,c in enumerate(cases):
+                    c['reference']={} if i<4 else {'main':{},'sbi':{}}
+            plan=dict(stage=stage,cases=cases)
+            a,b,both=[r.build(plan,k) for k in ('A','B','ALL')]
+            self.assertEqual(list(both.items()),list(a.items())+list(b.items()))
+            self.assertEqual(len(both),n)
+            pilots=set()
+            for g in (0,1):
+                self.assertEqual(sum(v['gpu']==g for v in both.values()), n//2)
+                tasks=r.pilot_tasks(plan,'ALL',g)
+                self.assertEqual(list(tasks.values()),[r.pilot(a,g),r.pilot(b,g)])
+                self.assertEqual(list(r.pilot_tasks(plan,'A',g)),[f'pilot{g}.json'])
+                pilots.update(v['key'] for v in tasks.values())
+            self.assertEqual(len(pilots),4)
+            with self.assertRaises(ValueError):r.build(plan,'AB')
+
+    def test_rolling_checkpoint(self):
+        import tempfile,zipfile,json
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as work:
+            root=Path(work)
+            inp=root/'input'
+            folder=inp/'demo'
+            restored=root/'restore'
+            (restored/'records').mkdir(parents=True)
+            v,c,j=fixture('E18')
+            j.update(start=0.,restored=[],part='ALL',restore_count=1)
+            items={'k':c,'other':dict(c,key='other')}
+            r.atomic(folder/'passed.json',dict(run=j['run']))
+            r.atomic(folder/'records/k.json',v)
+            (folder/'records/other.part').write_bytes(b'unfinished')
+            (folder/'live.log').write_text('log')
+            self.assertEqual(session.checkpoint(folder,j,items),1)
+            path=inp/'demo-resume.zip'
+            original=path.read_bytes()
+            with zipfile.ZipFile(path) as z:
+                self.assertEqual(set(z.namelist()),{'passed.json','status.json','records/k.json','live.log'})
+                self.assertEqual(json.loads(z.read('status.json'))['pending'],['other'])
+            with patch.object(session.os,'replace',side_effect=OSError('busy')):
+                with self.assertRaises(OSError):session.checkpoint(folder,j,items)
+            self.assertEqual(path.read_bytes(),original)
+            for change in (dict(part='A'),dict(stage='E17'),dict(rev='old'),dict(restore_count=0)):
+                with self.assertRaises(ValueError):session.restore(inp,restored,dict(j,**change),items)
+            self.assertEqual(session.restore(inp,restored,j,items),['k'])
+            self.assertEqual(r.sha(folder/'records/k.json'),r.sha(restored/'records/k.json'))
+
     def test_controls(self):
         masks=r.sites()
         a=r.cue_orders(123)

@@ -16,16 +16,27 @@ MARGIN=.8
 
 def build(plan,part):
     stage=plan['stage']
-    require(stage in ('E17','E18') and part in ('A','B'),'Invalid study or part')
+    require(stage in ('E17','E18') and part in ('A','B','ALL'),'Invalid study or part')
     cases=plan['cases']
     expected=100 if stage=='E17' else 200
     require(len(cases)==len({c['target'] for c in cases})==len({c['idx'] for c in cases})==expected,'Cohort mismatch')
+    if part=='ALL':
+        # Keep the original GPU mapping, even on a partially restored queue.
+        a,b=build(plan,'A'),build(plan,'B')
+        require(not a.keys() & b.keys() and len(a)+len(b)==expected,'Invalid union')
+        return {**a,**b}
     return {stage+'_%04d'%c['idx']:dict(c,key=stage+'_%04d'%c['idx'],gpu=j%2)
             for j,c in enumerate(cases[int(part=='B')::2])}
 
 def pilot(items,gpu):
     return next(c for c in items.values() if c['gpu']==gpu and
                 ('reference' not in c or len(c['reference'])==2))
+
+def pilot_tasks(plan,part,gpu):
+    """One original readiness check per part per GPU, always before production."""
+    if part=='ALL':
+        return {f'pilot{p}{gpu}.json':pilot(build(plan,p),gpu) for p in ('A','B')}
+    return {f'pilot{gpu}.json':pilot(build(plan,part),gpu)}
 
 def stress_rgb(rgb,key,cv2):
     """One perturbation at a time on a pristine uint8 RGB frame stack."""

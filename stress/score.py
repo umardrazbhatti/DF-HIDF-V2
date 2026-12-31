@@ -162,14 +162,18 @@ def main():
         pattern=torch.as_tensor(checker(),device='cuda')
         models['rule']=SimpleNamespace(scorer=Rule())
     torch.set_grad_enabled(False)
+    tasks=r.pilot_tasks(plan,job['part'],gpu)
     if phase=='pilot':
-        rec=score(r.pilot(items,gpu))
-        r.atomic(out/f'pilot{gpu}.json',rec)
-        log('PILOT_OK',rec['case']['key'],round(rec['seconds'],1),'s')
+        for name,c in tasks.items():
+            log('Pilot',name,c['key'])
+            rec=score(c)
+            r.atomic(out/name,rec)
+            log('PILOT_OK',name,rec['case']['key'],round(rec['seconds'],1),'s')
         return
     require(phase=='production' and r.read(out/'passed.json')['run']==job['run'],'Requires both pilots')
     todo=[c for k,c in items.items() if c['gpu']==gpu and k not in job['restored']]
-    pilot_s=r.read(out/f'pilot{gpu}.json')['seconds']
+    pilot_s=max(r.read(out/name)['seconds'] for name in tasks)
+    log('Production queue',len(todo),'sources after restore')
     times=[]
     for i,c in enumerate(todo):
         left=job['end']-time.time()
